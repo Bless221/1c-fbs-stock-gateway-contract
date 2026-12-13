@@ -1,0 +1,158 @@
+openapi: 3.1.0
+info:
+  title: 1C FBS Stock Gateway Ingest Contract
+  version: 3.0.0
+  description: >
+    Минимальный асинхронный REST-контракт приёма остатков FBS/DBS/rFBS из 1С
+    во внешний шлюз синхронизации с Wildberries API v3 и Ozon Seller API.
+    Поддерживается Content-Encoding: gzip с защитой от zip-бомб и CIDR allowlist.
+paths:
+  /api/v1/ingest/stocks:
+    post:
+      summary: Принять пакет остатков (snapshot или delta) и поставить в фоновую обработку
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: X-Idempotency-Key
+          in: header
+          required: false
+          description: Уникальный ключ пакета (UUID, до 128 символов) для защиты от дублей при ретраях 1С.
+          schema:
+            type: string
+            maxLength: 128
+            example: 550e8400-e29b-41d4-a716-446655440000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockIngestRequest'
+      responses:
+        '202':
+          description: Пакет принят (или дедуплицирован по X-Idempotency-Key) и поставлен в очередь.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockIngestAcceptedResponse'
+        '400':
+          description: Невалидный UTF-8 JSON, заголовок Content-Length / X-Idempotency-Key или битый gzip.
+        '401':
+          description: Отсутствует или неверный Bearer-токен.
+        '403':
+          description: IP-адрес клиента не входит в разрешённый CIDR allowlist.
+        '409':
+          description: Конфликт уникальности пакета.
+        '413':
+          description: Превышен лимит размера тела запроса (включая распакованный gzip).
+        '422':
+          description: Ошибка валидации схемы JSON.
+        '503':
+          description: Временная занятость БД — повторить запрос с тем же X-Idempotency-Key (Retry-After: 1).
+  /api/v1/ingest/batches/{batch_id}:
+    get:
+      summary: Получить текущий статус и метаданные принятого пакета по batch_id
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: batch_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Метаданные и статус пакета.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestBatchStatusResponse'
+        '401':
+          description: Отсутствует или неверный Bearer-токен.
+        '404':
+          description: Пакет не найден.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    StockItem:
+      type: object
+      required: [sku_1c, qty]
+      properties:
+        sku_1c:
+          type: string
+          minLength: 1
+          example: TEST-SKU-001
+        qty:
+          type: integer
+          minimum: 0
+          example: 12
+    StockIngestRequest:
+      type: object
+      required: [mode, source_updated_at, warehouse_1c_code, items]
+      properties:
+        mode:
+          type: string
+          enum: [snapshot, delta]
+        source_updated_at:
+          type: string
+          format: date-time
+          example: '2026-12-12T10:00:00Z'
+        warehouse_1c_code:
+          type: string
+          minLength: 1
+          example: MAIN
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/StockItem'
+    StockIngestAcceptedResponse:
+      type: object
+      required: [batch_id, status, duplicate]
+      properties:
+        batch_id:
+          type: string
+          example: 9f1c2e34-1234-4abc-9def-0123456789ab
+        status:
+          type: string
+          example: accepted
+        duplicate:
+          type: boolean
+          example: false
+    IngestBatchStatusResponse:
+      type: object
+      required: [batch_id, source, mode, status, warehouse_1c_code, total_items]
+      properties:
+        batch_id:
+          type: string
+        source:
+          type: string
+          example: 1c_webhook
+        mode:
+          type: string
+          enum: [snapshot, delta]
+        status:
+          type: string
+          example: completed
+        warehouse_1c_code:
+          type: string
+          example: MAIN
+        idempotency_key:
+          type: string
+          nullable: true
+        total_items:
+          type: integer
+          example: 2
+        payload_hash:
+          type: string
+          nullable: true
+        source_updated_at:
+          type: string
+          format: date-time
+          nullable: true
+        received_at:
+          type: string
+          format: date-time
+          nullable: true
